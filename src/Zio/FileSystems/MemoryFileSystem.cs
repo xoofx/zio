@@ -1071,6 +1071,12 @@ public class MemoryFileSystem : FileSystem
                 {
                     // Lock the directory once and look the destination up in it, see EnterFindChild
                     srcResult = EnterFindNode(srcPath, FindNodeFlags.KeepParentNodeExclusive | FindNodeFlags.NodeExclusive);
+                    // Validate a file source first: when the destination is the same directory, looking it up
+                    // would wait on the lock taken just above on the source
+                    if (!expectDirectory)
+                    {
+                        ValidateFileToMove(srcResult.Node, srcPath);
+                    }
                     destResult = EnterFindChild(srcResult.Directory, destPath, FindNodeFlags.NodeShared);
                 }
                 else if (isLockInverted)
@@ -1090,7 +1096,7 @@ public class MemoryFileSystem : FileSystem
                 }
                 else
                 {
-                    ValidateFile(srcResult.Node, srcPath);
+                    ValidateFileToMove(srcResult.Node, srcPath);
                 }
                 ValidateDirectory(destResult.Directory, destPath);
 
@@ -1140,6 +1146,17 @@ public class MemoryFileSystem : FileSystem
         {
             throw NewDirectoryNotFoundException(srcPath);
         }
+    }
+
+    private static void ValidateFileToMove([NotNull] FileSystemNode? node, UPath srcPath)
+    {
+        // As File.Move, a directory is not found as a file to move
+        if (node is DirectoryNode)
+        {
+            throw NewFileNotFoundException(srcPath);
+        }
+
+        ValidateFile(node, srcPath);
     }
 
     private static void ValidateFile([NotNull] FileSystemNode? node, UPath srcPath)

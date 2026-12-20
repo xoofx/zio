@@ -208,6 +208,21 @@ public class TestAsyncFileSystem
     }
 
     [TestMethod]
+    public async Task TestMemoryFileSystemAsyncMoveFileWithDirectorySource()
+    {
+        await using var fs = new MemoryFileSystemAsync();
+        await fs.CreateDirectoryAsync("/dir1/sub");
+
+        await Assert.ThrowsAsync<FileNotFoundException>(async () => await fs.MoveFileAsync("/dir1", "/dir2"));
+
+        var sameTask = Task.Run(async () => await Assert.ThrowsAsync<FileNotFoundException>(async () => await fs.MoveFileAsync("/dir1", "/dir1")));
+        Assert.IsTrue(sameTask.Wait(TimeSpan.FromSeconds(10)), "MoveFileAsync with the same directory as source and destination did not return");
+
+        Assert.IsTrue(await fs.DirectoryExistsAsync("/dir1/sub"));
+        Assert.IsFalse(await fs.DirectoryExistsAsync("/dir2"));
+    }
+
+    [TestMethod]
     public async Task TestZipArchiveFileSystemAsyncSmoke()
     {
         using var stream = new MemoryStream();
