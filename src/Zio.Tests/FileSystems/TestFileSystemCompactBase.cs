@@ -221,6 +221,24 @@ public abstract class TestFileSystemCompactBase : TestFileSystemBase
     }
 
     [TestMethod]
+    public void TestMoveFileWithDirectorySource()
+    {
+        fs.CreateDirectory("/dir1/sub");
+        fs.CreateDirectory("/dir2");
+
+        Assert.Throws<FileNotFoundException>(() => fs.MoveFile("/dir1", "/dir3"));
+        Assert.Throws<FileNotFoundException>(() => fs.MoveFile("/dir1", "/dir2/dir1"));
+
+        // Run on another thread so that a lock waiting on itself fails the test instead of blocking it
+        var sameTask = System.Threading.Tasks.Task.Run(() => Assert.Throws<FileNotFoundException>(() => fs.MoveFile("/dir1", "/dir1")));
+        Assert.IsTrue(sameTask.Wait(TimeSpan.FromSeconds(10)), "MoveFile with the same directory as source and destination did not return");
+
+        Assert.IsTrue(fs.DirectoryExists("/dir1/sub"));
+        Assert.IsFalse(fs.DirectoryExists("/dir3"));
+        Assert.IsFalse(fs.DirectoryExists("/dir2/dir1"));
+    }
+
+    [TestMethod]
     public void TestReplaceFileDifferentDirectory()
     {
         fs.WriteAllText("/toto.txt", "content");
