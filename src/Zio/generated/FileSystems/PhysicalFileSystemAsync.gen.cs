@@ -748,9 +748,10 @@ public class PhysicalFileSystemAsync : FileSystemAsync
     /// <inheritdoc/>
     protected override async ValueTask<System.Boolean> CanWatchAsyncImpl(UPath path, CancellationToken cancellationToken)
     {
-        if (IsWithinSpecialDirectory(path))
+        // Among the special Windows paths, only mounted drives correspond to real directories.
+        if (IsWithinSpecialDirectory(path) && (path == UPath.Root || path == PathDrivePrefixOnWindows || !SpecialDirectoryExists(path)))
         {
-            return SpecialDirectoryExists(path);
+            return false;
         }
 
         return Directory.Exists(await ConvertPathToInternalAsync(path, cancellationToken: cancellationToken).ConfigureAwait(false));
@@ -759,11 +760,6 @@ public class PhysicalFileSystemAsync : FileSystemAsync
     /// <inheritdoc/>
     protected override async ValueTask<Zio.IFileSystemWatcherAsync> WatchAsyncImpl(UPath path, CancellationToken cancellationToken)
     {
-        if (IsWithinSpecialDirectory(path))
-        {
-            throw new UnauthorizedAccessException($"The access to `{path}` is denied");
-        }
-
         return new Watcher(this, path, await ConvertPathToInternalAsync(path, cancellationToken: cancellationToken).ConfigureAwait(false));
     }
 

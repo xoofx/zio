@@ -812,9 +812,11 @@ public class PhysicalFileSystem : FileSystem
     /// <inheritdoc />
     protected override bool CanWatchImpl(UPath path)
     {
-        if (IsWithinSpecialDirectory(path))
+        // Among the special Windows paths, only mounted drives correspond to real directories.
+        if (IsWithinSpecialDirectory(path) &&
+            (path == UPath.Root || path == PathDrivePrefixOnWindows || !SpecialDirectoryExists(path)))
         {
-            return SpecialDirectoryExists(path);
+            return false;
         }
 
         return Directory.Exists(ConvertPathToInternal(path));
@@ -823,11 +825,6 @@ public class PhysicalFileSystem : FileSystem
     /// <inheritdoc />
     protected override IFileSystemWatcher WatchImpl(UPath path)
     {
-        if (IsWithinSpecialDirectory(path))
-        {
-            throw new UnauthorizedAccessException($"The access to `{path}` is denied");
-        }
-
         return new Watcher(this, path);
     }
 

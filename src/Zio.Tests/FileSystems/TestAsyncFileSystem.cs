@@ -185,6 +185,20 @@ public class TestAsyncFileSystem
     }
 
     [TestMethod]
+    public async Task TestWatchDriveRootOnWindowsAsync()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Drive roots are mapped under /mnt on Windows");
+
+        await using var fs = new PhysicalFileSystemAsync();
+        var drive = await fs.ConvertPathFromInternalAsync(Path.GetPathRoot(Directory.GetCurrentDirectory()));
+        Assert.IsTrue(await fs.CanWatchAsync(drive));
+        using var watcher = await fs.WatchAsync(drive);
+        Assert.AreEqual(drive, watcher.Path);
+        Assert.IsFalse(await fs.CanWatchAsync("/"));
+        Assert.IsFalse(await fs.CanWatchAsync("/mnt"));
+    }
+
+    [TestMethod]
     public async Task TestPhysicalFileSystemAsyncSmoke()
     {
         await using var physical = new PhysicalFileSystemAsync();
