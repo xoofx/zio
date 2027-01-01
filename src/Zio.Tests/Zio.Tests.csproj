@@ -25,5 +25,12 @@
     <None Update="TestData\**\*">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
+    <EmbeddedResource Include="TestData\Embedded\templates\index.html">
+      <LogicalName>/templates/index.html</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="TestData\Embedded\config\default.json">
+      <LogicalName>/config/default.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="TestData\Embedded\plain.txt" />
   </ItemGroup>
 </Project>

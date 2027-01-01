@@ -27,6 +27,7 @@ Zio provides a simple, powerful, cross-platform **filesystem abstraction for .NE
     - This filesystem is a wrapper around the [`ZipArchive`](https://docs.microsoft.com/en-us/dotnet/api/system.io.compression.ziparchive?view=netcore-3.1) class
 	- It can work in case sensitive and case insensitive mode
 	- Support for `FileShare.Read` with `ZipArchiveMode.Read`
+  - `EmbeddedResourceFileSystem` to access manifest resources embedded in an assembly as a read-only filesystem (honours `LogicalName` paths)
   - On top of these final filesystem, you can compose more complex filesystems:
     - `AggregateFileSystem` providing a read-only filesystem aggregating multiple filesystem that offers a merged view
     - `MountFileSystem` to mount different filesystems at a specific mount point name

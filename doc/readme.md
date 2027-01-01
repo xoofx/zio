@@ -270,6 +270,8 @@ The default filesystems provided by Zio comes roughly into two kinds:
 
   - `ZipArchiveFileSystem` operating on a zip file
 
+  - `EmbeddedResourceFileSystem` operating read-only on manifest resources embedded in an assembly
+
 - **Composite file systems** : These are used to built higher level filesystems by composing them with Concrete and Composite filesystems
 
   - `AggregateFileSystem` providing a merged view read-only filesystem over multiple filesystems
@@ -364,6 +366,19 @@ It uses ZipArchive class for manipulating file entries.
 - FileShare is only supported in ZipArchive read mode. Trying to open multiple streams in write and update mode throws an exception.
 
 This filesystem has case sensitive and case insensitive modes.
+
+#### `EmbeddedResourceFileSystem`
+
+This filesystem exposes the manifest resources embedded in an assembly as a read-only filesystem.
+
+```C#
+var fs = new EmbeddedResourceFileSystem(typeof(Program).Assembly);
+var html = fs.ReadAllText("/templates/index.html");
+```
+
+Resource names containing a directory separator (for example a `LogicalName` of `/templates/index.html`) are used as paths as-is. Dotted resource names (for example `MyApp.Assets.Templates.index.html`) are mapped by treating every dot except the one before the file extension as a directory separator; pass `rootNamespace` to strip a common prefix. Directories are implicit. Lookup and enumeration ignore case by default; pass `isCaseSensitive: true` to distinguish paths by case.
+
+When names collide, a directory takes precedence over a file so its children remain reachable. If several resources map to the same file, the first resource name in ordinal order wins. File streams are read-only and must be disposed by the caller. Mutating operations throw `IOException`.
 
 ### Composite FileSystem
 

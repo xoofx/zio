@@ -48,7 +48,8 @@ internal static class Program
         @"Zio\generated\FileSystems\SubFileSystemAsync.gen.cs",
         @"Zio\generated\FileSystems\MountFileSystemAsync.gen.cs",
         @"Zio\generated\FileSystems\AggregateFileSystemAsync.gen.cs",
-        @"Zio\generated\FileSystems\ZipArchiveFileSystemAsync.gen.cs"
+        @"Zio\generated\FileSystems\ZipArchiveFileSystemAsync.gen.cs",
+        @"Zio\generated\FileSystems\EmbeddedResourceFileSystemAsync.gen.cs"
     };
 
     private static readonly string[] GeneratedFileSystems =
@@ -60,7 +61,8 @@ internal static class Program
         "SubFileSystem",
         "MountFileSystem",
         "AggregateFileSystem",
-        "ZipArchiveFileSystem"
+        "ZipArchiveFileSystem",
+        "EmbeddedResourceFileSystem"
     };
 
     private static readonly IReadOnlyDictionary<string, string> AsyncTypeNames = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -87,7 +89,8 @@ internal static class Program
         ["SubFileSystem"] = "SubFileSystemAsync",
         ["MountFileSystem"] = "MountFileSystemAsync",
         ["AggregateFileSystem"] = "AggregateFileSystemAsync",
-        ["ZipArchiveFileSystem"] = "ZipArchiveFileSystemAsync"
+        ["ZipArchiveFileSystem"] = "ZipArchiveFileSystemAsync",
+        ["EmbeddedResourceFileSystem"] = "EmbeddedResourceFileSystemAsync"
     };
 
     private static readonly string[] SyncOnlyAsyncApiTypeNames =
@@ -113,7 +116,8 @@ internal static class Program
         "AggregateFileSystem",
         "MountFileSystem",
         "SubFileSystem",
-        "ZipArchiveFileSystem"
+        "ZipArchiveFileSystem",
+        "EmbeddedResourceFileSystem"
     };
 
     private static readonly HashSet<string> ExtensionMethodsToGenerate = new(StringComparer.Ordinal)
@@ -937,6 +941,10 @@ internal static class Program
             if (sourceTypeName == "ZipArchiveFileSystem")
             {
                 usings.Add("System.IO.Compression");
+            }
+            if (sourceTypeName == "EmbeddedResourceFileSystem")
+            {
+                usings.Add("System.Reflection");
             }
 
             return BuildFile("Zio.FileSystems", usings, type, extraGuard);
