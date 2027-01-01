@@ -23,6 +23,8 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
 {
     private const string FileSystemIsReadOnly = "This filesystem is read-only";
     private readonly Assembly _assembly;
+    private readonly string? _rootNamespace;
+    private readonly StringComparison _comparison;
     private readonly Dictionary<UPath, string> _files;
     private readonly HashSet<UPath> _directories;
     private readonly DateTime _creationTime;
@@ -34,10 +36,13 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
     /// Optional prefix stripped from dotted resource names before mapping them
     /// to paths, for example the assembly root namespace.
     /// </param>
-    /// <param name = "isCaseSensitive">Specifies if entry names should be case sensitive.</param>
+    /// <param name = "isCaseSensitive">Whether lookup and enumeration distinguish case. Defaults to false.</param>
+    /// <exception cref = "ArgumentNullException"><paramref name = "assembly"/> is null.</exception>
     public EmbeddedResourceFileSystemAsync(Assembly assembly, string? rootNamespace = null, bool isCaseSensitive = false)
     {
         _assembly = assembly ?? throw new ArgumentNullException(nameof(assembly));
+        _rootNamespace = rootNamespace;
+        _comparison = isCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         _creationTime = DateTime.Now;
         var comparer = isCaseSensitive ? UPathComparer.Ordinal : UPathComparer.OrdinalIgnoreCase;
         _files = new Dictionary<UPath, string>(comparer);
@@ -45,23 +50,21 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
         {
             UPath.Root
         };
-        foreach (var resourceName in assembly.GetManifestResourceNames())
+        var names = assembly.GetManifestResourceNames();
+        Array.Sort(names, StringComparer.Ordinal);
+        foreach (var resourceName in names)
         {
-            var path = ConvertResourceNameToPath(resourceName, rootNamespace);
-            if (path.IsNull || path == UPath.Root)
+            var path = ConvertResourceNameToPath(resourceName, _rootNamespace);
+            if (path.IsNull || _directories.Contains(path) || _files.ContainsKey(path))
             {
                 continue;
             }
 
-            // First resource wins if two names map to the same path.
-            if (!_files.ContainsKey(path))
+            _files.Add(path, resourceName);
+            // Keep every child reachable even if a resource also names its parent.
+            for (var dir = path.GetDirectory(); _directories.Add(dir); dir = dir.GetDirectory())
             {
-                _files.Add(path, resourceName);
-            }
-
-            for (var dir = path.GetDirectory(); !dir.IsNull && dir != UPath.Root; dir = dir.GetDirectory())
-            {
-                _directories.Add(dir);
+                _files.Remove(dir);
             }
         }
     }
@@ -114,7 +117,7 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
     /// <inheritdoc/>
     protected override async ValueTask<Zio.UPath> ConvertPathFromInternalAsyncImpl(string innerPath, CancellationToken cancellationToken)
     {
-        return ConvertResourceNameToPath(innerPath, null);
+        return ConvertResourceNameToPath(innerPath, _rootNamespace);
     }
 
     /// <inheritdoc/>
@@ -150,7 +153,7 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
             throw new IOException(FileSystemIsReadOnly);
         }
 
-        if (_directories.Contains(path) && !_files.ContainsKey(path))
+        if (_directories.Contains(path))
         {
             throw new UnauthorizedAccessException(path.FullName + " is a directory.");
         }
@@ -171,25 +174,51 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
             throw FileSystemExceptionHelper.NewFileNotFoundException(path);
         }
 
-        // Copy so callers get a seekable stream with a length, independent
-        // of the underlying manifest resource stream.
-        var copy = new MemoryStream();
-        using (stream)
+        // Ordinary manifest streams are already read-only and seekable.
+        if (stream.CanSeek && !stream.CanWrite)
         {
-            await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+            return stream;
         }
 
-        copy.Position = 0;
-        return copy;
+        // Custom assemblies may supply a writable or non-seekable stream.
+        using (stream)
+        using (var copy = new MemoryStream())
+        {
+            await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+            return new MemoryStream(copy.GetBuffer(), 0, (int)copy.Length, writable: false);
+        }
     }
 
     /// <inheritdoc/>
     protected override async IAsyncEnumerable<Zio.UPath> EnumeratePathsAsyncImpl(UPath path, string searchPattern, SearchOption searchOption, SearchTarget searchTarget, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        // SearchPattern is case-sensitive. Fold both sides only for nontrivial filters.
+        var foldCase = _comparison == StringComparison.OrdinalIgnoreCase && searchPattern != "*";
+        if (foldCase)
+        {
+            searchPattern = searchPattern.ToUpperInvariant();
+        }
+
         var search = SearchPattern.Parse(ref path, ref searchPattern);
         if (!_directories.Contains(path))
         {
             throw FileSystemExceptionHelper.NewDirectoryNotFoundException(path);
+        }
+
+        bool Matches(UPath candidate)
+        {
+            if (!candidate.IsInDirectory(path, searchOption == SearchOption.AllDirectories, _comparison))
+            {
+                return false;
+            }
+
+            if (searchPattern == "*")
+            {
+                return true;
+            }
+
+            var name = candidate.GetName();
+            return search.Match(foldCase ? name.ToUpperInvariant() : name);
         }
 
         var results = new List<UPath>();
@@ -197,12 +226,7 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
         {
             foreach (var dir in _directories)
             {
-                if (dir == UPath.Root || dir == path)
-                {
-                    continue;
-                }
-
-                if (IsInScope(dir, path, searchOption) && search.Match(dir.GetName()))
+                if (!_directories.Comparer.Equals(dir, path) && Matches(dir))
                 {
                     results.Add(dir);
                 }
@@ -213,14 +237,14 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
         {
             foreach (var file in _files.Keys)
             {
-                if (IsInScope(file, path, searchOption) && search.Match(file.GetName()))
+                if (Matches(file))
                 {
                     results.Add(file);
                 }
             }
         }
 
-        results.Sort(static (a, b) => string.Compare(a.FullName, b.FullName, StringComparison.OrdinalIgnoreCase));
+        results.Sort(_comparison == StringComparison.Ordinal ? UPathComparer.Ordinal : UPathComparer.OrdinalIgnoreCase);
         {
             foreach (var item in results)
             {
@@ -231,22 +255,23 @@ public class EmbeddedResourceFileSystemAsync : FileSystemAsync
         }
     }
 
-    private static bool IsInScope(UPath candidate, UPath path, SearchOption searchOption)
-    {
-        if (searchOption == SearchOption.AllDirectories)
-        {
-            return path == UPath.Root || candidate.IsInDirectory(path, true);
-        }
-
-        return candidate.GetDirectory() == path;
-    }
-
     /// <inheritdoc/>
     protected override async IAsyncEnumerable<Zio.FileSystemItemAsync> EnumerateItemsAsyncImpl(UPath path, SearchOption searchOption, SearchPredicateAsync? searchPredicate, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await foreach (var entryPath in EnumeratePathsAsyncImpl(path, "*", searchOption, SearchTarget.Both, cancellationToken: cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            var item = new FileSystemItemAsync(this, entryPath, _directories.Contains(entryPath) && !_files.ContainsKey(entryPath));
+            var attributes = await GetAttributesAsyncImpl(entryPath, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var item = new FileSystemItemAsync
+            {
+                FileSystem = this,
+                AbsolutePath = entryPath,
+                Path = entryPath,
+                Attributes = attributes,
+                Length = (attributes & FileAttributes.Directory) != 0 ? 0 : await GetFileLengthAsyncImpl(entryPath, cancellationToken: cancellationToken).ConfigureAwait(false),
+                CreationTime = _creationTime,
+                LastAccessTime = _creationTime,
+                LastWriteTime = _creationTime,
+            };
             if (searchPredicate == null || searchPredicate(ref item))
             {
                 yield return item;

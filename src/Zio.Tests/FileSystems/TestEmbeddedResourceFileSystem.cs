@@ -5,6 +5,7 @@
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 
 using Zio.FileSystems;
 
@@ -21,7 +22,7 @@ public class TestEmbeddedResourceFileSystem
     [TestMethod]
     public void TestLogicalNamePaths()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
 
         Assert.IsTrue(fs.FileExists("/templates/index.html"));
         Assert.IsTrue(fs.DirectoryExists("/templates"));
@@ -33,21 +34,24 @@ public class TestEmbeddedResourceFileSystem
     [TestMethod]
     public void TestDottedResourceNameMapping()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
 
         // Embedded as Zio.Tests.TestData.Embedded.plain.txt (no LogicalName)
         Assert.IsTrue(fs.FileExists("/Zio/Tests/TestData/Embedded/plain.txt"));
         StringAssert.Contains(fs.ReadAllText("/Zio/Tests/TestData/Embedded/plain.txt"), "plain dotted resource");
 
-        var stripped = new EmbeddedResourceFileSystem(
+        using var stripped = new EmbeddedResourceFileSystem(
             typeof(TestEmbeddedResourceFileSystem).Assembly, rootNamespace: "Zio.Tests");
-        Assert.IsTrue(stripped.FileExists("/TestData/Embedded/plain.txt"));
+        UPath path = "/TestData/Embedded/plain.txt";
+        Assert.IsTrue(stripped.FileExists(path));
+        Assert.AreEqual(path, stripped.ConvertPathFromInternal(stripped.ConvertPathToInternal(path)));
+        Assert.AreEqual((UPath)"/templates/index.html", stripped.ConvertPathFromInternal("/templates/index.html"));
     }
 
     [TestMethod]
     public void TestEnumerate()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
 
         var templates = fs.EnumerateFiles("/templates").Select(p => p.FullName).ToList();
         CollectionAssert.Contains(templates, "/templates/index.html");
@@ -64,19 +68,121 @@ public class TestEmbeddedResourceFileSystem
     [TestMethod]
     public void TestCaseInsensitiveByDefault()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
         Assert.IsTrue(fs.FileExists("/TEMPLATES/INDEX.HTML"));
 
-        var sensitive = new EmbeddedResourceFileSystem(
+        using var sensitive = new EmbeddedResourceFileSystem(
             typeof(TestEmbeddedResourceFileSystem).Assembly, isCaseSensitive: true);
         Assert.IsFalse(sensitive.FileExists("/TEMPLATES/INDEX.HTML"));
         Assert.IsTrue(sensitive.FileExists("/templates/index.html"));
     }
 
     [TestMethod]
+    public void TestEnumerationUsesConfiguredCase()
+    {
+        using var fs = CreateFileSystem();
+        UPath file = "/templates/index.html";
+        Assert.AreEqual(file, fs.EnumerateFiles("/TEMPLATES").Single());
+        Assert.AreEqual(file, fs.EnumerateFiles("/", "TEMPLATES/INDEX.HTML").Single());
+        Assert.AreEqual(file, fs.EnumerateFiles("/TEMPLATES", "*.HTML", SearchOption.AllDirectories).Single());
+        Assert.AreEqual(file, fs.EnumerateItems("/TEMPLATES", SearchOption.AllDirectories).Single().Path);
+
+        using var sensitive = new EmbeddedResourceFileSystem(GetType().Assembly, isCaseSensitive: true);
+        Assert.Throws<DirectoryNotFoundException>(() => sensitive.EnumerateFiles("/TEMPLATES").ToList());
+        Assert.IsFalse(sensitive.EnumerateFiles("/templates", "*.HTML").Any());
+    }
+
+    [TestMethod]
+    public void TestItemMetadata()
+    {
+        using var fs = CreateFileSystem();
+        foreach (var item in fs.EnumerateItems("/", SearchOption.AllDirectories))
+        {
+            Assert.AreEqual(fs.GetAttributes(item.Path), item.Attributes);
+            Assert.AreEqual(fs.GetCreationTime(item.Path), item.CreationTime.LocalDateTime);
+            Assert.AreEqual(fs.GetLastWriteTime(item.Path), item.LastWriteTime.LocalDateTime);
+            Assert.AreEqual(fs.GetLastAccessTime(item.Path), item.LastAccessTime.LocalDateTime);
+            Assert.AreEqual(item.IsDirectory ? 0 : fs.GetFileLength(item.Path), item.Length);
+        }
+    }
+
+    [TestMethod]
+    public void TestResourceCollisionsAreIndependentOfManifestOrder()
+    {
+        var names = new[] { "/templates", "/templates/index.html", "templates.index.html", "/templates/INDEX.html" };
+        foreach (var order in new[] { names, names.Reverse().ToArray() })
+        {
+            using var fs = new EmbeddedResourceFileSystem(new ResourceAssembly(order));
+            Assert.IsFalse(fs.FileExists("/templates"));
+            Assert.IsTrue(fs.EnumerateItems("/", SearchOption.TopDirectoryOnly).Single().IsDirectory);
+            Assert.AreEqual("/templates/INDEX.html", fs.ConvertPathToInternal("/templates/index.html"));
+            Assert.AreEqual(1, fs.EnumerateFiles("/templates").Count());
+        }
+
+        using var sensitive = new EmbeddedResourceFileSystem(new ResourceAssembly(names), isCaseSensitive: true);
+        Assert.AreEqual(2, sensitive.EnumerateFiles("/templates").Count());
+    }
+
+    [TestMethod]
+    public void TestResourceStreamOwnership()
+    {
+        var assembly = new ResourceAssembly(new[] { "/file" });
+        using var fs = new EmbeddedResourceFileSystem(assembly);
+        using (var stream = fs.OpenFile("/file", FileMode.Open, FileAccess.Read))
+        {
+            Assert.AreSame(assembly.LastStream, stream);
+            Assert.AreEqual(1, stream.ReadByte());
+        }
+        Assert.IsFalse(assembly.LastStream.CanRead);
+        Assert.AreEqual(3L, fs.GetFileLength("/file"));
+        Assert.IsFalse(assembly.LastStream.CanRead);
+
+        assembly.Writable = true;
+        using var copy = fs.OpenFile("/file", FileMode.Open, FileAccess.Read);
+        Assert.IsFalse(assembly.LastStream.CanRead);
+        Assert.IsFalse(copy.CanWrite);
+        Assert.AreEqual(1, copy.ReadByte());
+    }
+
+    private sealed class ResourceAssembly : Assembly
+    {
+        private readonly string[] _names;
+
+        public ResourceAssembly(string[] names) => _names = names;
+        public bool Writable { get; set; }
+        public Stream LastStream { get; private set; }
+        public override string[] GetManifestResourceNames() => _names.ToArray();
+        public override Stream GetManifestResourceStream(string name) =>
+            LastStream = new MemoryStream(new byte[] { 1, 2, 3 }, Writable);
+    }
+
+#if NET10_0_OR_GREATER && !ZIO_NO_ASYNC
+    [TestMethod]
+    public async Task TestAsyncResourcePathsAndMetadata()
+    {
+        await using var fs = new EmbeddedResourceFileSystemAsync(GetType().Assembly, "Zio.Tests");
+        UPath path = "/TestData/Embedded/plain.txt";
+        Assert.AreEqual(path, await fs.ConvertPathFromInternalAsync(await fs.ConvertPathToInternalAsync(path)));
+        using var stream = await fs.OpenFileAsync(path, FileMode.Open, FileAccess.Read);
+        Assert.IsFalse(stream.CanWrite);
+        var count = 0;
+        await foreach (var item in fs.EnumerateItemsAsync("/TESTDATA", SearchOption.AllDirectories))
+        {
+            if (item.Path == path)
+            {
+                Assert.AreEqual(stream.Length, item.Length);
+                Assert.AreEqual(FileAttributes.ReadOnly, item.Attributes);
+                count++;
+            }
+        }
+        Assert.AreEqual(1, count);
+    }
+#endif
+
+    [TestMethod]
     public void TestReadOnly()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
 
         Assert.Throws<IOException>(() => fs.CreateDirectory("/new"));
         Assert.Throws<IOException>(() => fs.DeleteFile("/templates/index.html"));
@@ -84,12 +190,15 @@ public class TestEmbeddedResourceFileSystem
         Assert.Throws<IOException>(() => fs.OpenFile("/templates/index.html", FileMode.Open, FileAccess.Write));
         Assert.IsTrue((fs.GetAttributes("/templates/index.html") & FileAttributes.ReadOnly) != 0);
         Assert.IsFalse(fs.CanWatch("/templates"));
+        using var stream = fs.OpenFile("/templates/index.html", FileMode.Open, FileAccess.Read);
+        Assert.IsFalse(stream.CanWrite);
+        Assert.Throws<NotSupportedException>(() => stream.WriteByte(1));
     }
 
     [TestMethod]
     public void TestNotFound()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
 
         Assert.IsFalse(fs.FileExists("/templates/missing.html"));
         Assert.Throws<FileNotFoundException>(() => fs.ReadAllText("/templates/missing.html"));
@@ -101,7 +210,7 @@ public class TestEmbeddedResourceFileSystem
     [TestMethod]
     public void TestConvertPath()
     {
-        var fs = CreateFileSystem();
+        using var fs = CreateFileSystem();
         Assert.AreEqual("/templates/index.html",
             fs.ConvertPathFromInternal("/templates/index.html").FullName);
         Assert.AreEqual("/templates/index.html", fs.ConvertPathToInternal("/templates/index.html"));

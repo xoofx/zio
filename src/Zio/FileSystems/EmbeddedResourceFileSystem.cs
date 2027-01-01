@@ -18,7 +18,8 @@ namespace Zio.FileSystems;
 /// are mapped by treating every dot except the one before the file extension
 /// as a directory separator, giving <c>/MyApp/Assets/Templates/index.html</c>.
 /// Pass <c>rootNamespace</c> to strip a common prefix from dotted names.
-/// Directories are implicit: every parent of a resource is a directory.
+/// Directories are implicit and take precedence over files. When multiple
+/// resources map to one file, the first resource name in ordinal order wins.
 /// The filesystem is read-only; mutating operations throw
 /// <see cref="IOException"/>.
 /// </remarks>
@@ -27,6 +28,8 @@ public class EmbeddedResourceFileSystem : FileSystem
     private const string FileSystemIsReadOnly = "This filesystem is read-only";
 
     private readonly Assembly _assembly;
+    private readonly string? _rootNamespace;
+    private readonly StringComparison _comparison;
     private readonly Dictionary<UPath, string> _files;
     private readonly HashSet<UPath> _directories;
     private readonly DateTime _creationTime;
@@ -39,33 +42,34 @@ public class EmbeddedResourceFileSystem : FileSystem
     /// Optional prefix stripped from dotted resource names before mapping them
     /// to paths, for example the assembly root namespace.
     /// </param>
-    /// <param name="isCaseSensitive">Specifies if entry names should be case sensitive.</param>
+    /// <param name="isCaseSensitive">Whether lookup and enumeration distinguish case. Defaults to false.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="assembly"/> is null.</exception>
     public EmbeddedResourceFileSystem(Assembly assembly, string? rootNamespace = null, bool isCaseSensitive = false)
     {
         _assembly = assembly ?? throw new ArgumentNullException(nameof(assembly));
+        _rootNamespace = rootNamespace;
+        _comparison = isCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         _creationTime = DateTime.Now;
 
         var comparer = isCaseSensitive ? UPathComparer.Ordinal : UPathComparer.OrdinalIgnoreCase;
         _files = new Dictionary<UPath, string>(comparer);
         _directories = new HashSet<UPath>(comparer) { UPath.Root };
 
-        foreach (var resourceName in assembly.GetManifestResourceNames())
+        var names = assembly.GetManifestResourceNames();
+        Array.Sort(names, StringComparer.Ordinal);
+        foreach (var resourceName in names)
         {
-            var path = ConvertResourceNameToPath(resourceName, rootNamespace);
-            if (path.IsNull || path == UPath.Root)
+            var path = ConvertResourceNameToPath(resourceName, _rootNamespace);
+            if (path.IsNull || _directories.Contains(path) || _files.ContainsKey(path))
             {
                 continue;
             }
 
-            // First resource wins if two names map to the same path.
-            if (!_files.ContainsKey(path))
+            _files.Add(path, resourceName);
+            // Keep every child reachable even if a resource also names its parent.
+            for (var dir = path.GetDirectory(); _directories.Add(dir); dir = dir.GetDirectory())
             {
-                _files.Add(path, resourceName);
-            }
-
-            for (var dir = path.GetDirectory(); !dir.IsNull && dir != UPath.Root; dir = dir.GetDirectory())
-            {
-                _directories.Add(dir);
+                _files.Remove(dir);
             }
         }
     }
@@ -119,7 +123,7 @@ public class EmbeddedResourceFileSystem : FileSystem
     /// <inheritdoc />
     protected override UPath ConvertPathFromInternalImpl(string innerPath)
     {
-        return ConvertResourceNameToPath(innerPath, null);
+        return ConvertResourceNameToPath(innerPath, _rootNamespace);
     }
 
     /// <inheritdoc />
@@ -155,7 +159,7 @@ public class EmbeddedResourceFileSystem : FileSystem
             throw new IOException(FileSystemIsReadOnly);
         }
 
-        if (_directories.Contains(path) && !_files.ContainsKey(path))
+        if (_directories.Contains(path))
         {
             throw new UnauthorizedAccessException(path.FullName + " is a directory.");
         }
@@ -176,26 +180,51 @@ public class EmbeddedResourceFileSystem : FileSystem
             throw FileSystemExceptionHelper.NewFileNotFoundException(path);
         }
 
-        // Copy so callers get a seekable stream with a length, independent
-        // of the underlying manifest resource stream.
-        var copy = new MemoryStream();
-        using (stream)
+        // Ordinary manifest streams are already read-only and seekable.
+        if (stream.CanSeek && !stream.CanWrite)
         {
-            stream.CopyTo(copy);
+            return stream;
         }
 
-        copy.Position = 0;
-        return copy;
+        // Custom assemblies may supply a writable or non-seekable stream.
+        using (stream)
+        using (var copy = new MemoryStream())
+        {
+            stream.CopyTo(copy);
+            return new MemoryStream(copy.GetBuffer(), 0, (int)copy.Length, writable: false);
+        }
     }
 
     /// <inheritdoc />
     protected override IEnumerable<UPath> EnumeratePathsImpl(UPath path, string searchPattern, SearchOption searchOption, SearchTarget searchTarget)
     {
+        // SearchPattern is case-sensitive. Fold both sides only for nontrivial filters.
+        var foldCase = _comparison == StringComparison.OrdinalIgnoreCase && searchPattern != "*";
+        if (foldCase)
+        {
+            searchPattern = searchPattern.ToUpperInvariant();
+        }
         var search = SearchPattern.Parse(ref path, ref searchPattern);
 
         if (!_directories.Contains(path))
         {
             throw FileSystemExceptionHelper.NewDirectoryNotFoundException(path);
+        }
+
+        bool Matches(UPath candidate)
+        {
+            if (!candidate.IsInDirectory(path, searchOption == SearchOption.AllDirectories, _comparison))
+            {
+                return false;
+            }
+
+            if (searchPattern == "*")
+            {
+                return true;
+            }
+
+            var name = candidate.GetName();
+            return search.Match(foldCase ? name.ToUpperInvariant() : name);
         }
 
         var results = new List<UPath>();
@@ -204,12 +233,7 @@ public class EmbeddedResourceFileSystem : FileSystem
         {
             foreach (var dir in _directories)
             {
-                if (dir == UPath.Root || dir == path)
-                {
-                    continue;
-                }
-
-                if (IsInScope(dir, path, searchOption) && search.Match(dir.GetName()))
+                if (!_directories.Comparer.Equals(dir, path) && Matches(dir))
                 {
                     results.Add(dir);
                 }
@@ -220,25 +244,15 @@ public class EmbeddedResourceFileSystem : FileSystem
         {
             foreach (var file in _files.Keys)
             {
-                if (IsInScope(file, path, searchOption) && search.Match(file.GetName()))
+                if (Matches(file))
                 {
                     results.Add(file);
                 }
             }
         }
 
-        results.Sort(static (a, b) => string.Compare(a.FullName, b.FullName, StringComparison.OrdinalIgnoreCase));
+        results.Sort(_comparison == StringComparison.Ordinal ? UPathComparer.Ordinal : UPathComparer.OrdinalIgnoreCase);
         return results;
-    }
-
-    private static bool IsInScope(UPath candidate, UPath path, SearchOption searchOption)
-    {
-        if (searchOption == SearchOption.AllDirectories)
-        {
-            return path == UPath.Root || candidate.IsInDirectory(path, true);
-        }
-
-        return candidate.GetDirectory() == path;
     }
 
     /// <inheritdoc />
@@ -246,7 +260,18 @@ public class EmbeddedResourceFileSystem : FileSystem
     {
         foreach (var entryPath in EnumeratePathsImpl(path, "*", searchOption, SearchTarget.Both))
         {
-            var item = new FileSystemItem(this, entryPath, _directories.Contains(entryPath) && !_files.ContainsKey(entryPath));
+            var attributes = GetAttributesImpl(entryPath);
+            var item = new FileSystemItem
+            {
+                FileSystem = this,
+                AbsolutePath = entryPath,
+                Path = entryPath,
+                Attributes = attributes,
+                Length = (attributes & FileAttributes.Directory) != 0 ? 0 : GetFileLengthImpl(entryPath),
+                CreationTime = _creationTime,
+                LastAccessTime = _creationTime,
+                LastWriteTime = _creationTime,
+            };
             if (searchPredicate == null || searchPredicate(ref item))
             {
                 yield return item;
