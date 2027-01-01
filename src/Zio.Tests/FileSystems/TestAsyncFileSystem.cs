@@ -194,8 +194,20 @@ public class TestAsyncFileSystem
         Assert.IsTrue(await fs.CanWatchAsync(drive));
         using var watcher = await fs.WatchAsync(drive);
         Assert.AreEqual(drive, watcher.Path);
-        Assert.IsFalse(await fs.CanWatchAsync("/"));
-        Assert.IsFalse(await fs.CanWatchAsync("/mnt"));
+    }
+
+    [TestMethod]
+    public async Task TestVirtualDirectoryWatchCompatibilityOnWindowsAsync()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The virtual mount directories are specific to Windows");
+
+        await using var fs = new PhysicalFileSystemAsync();
+        Assert.IsTrue(await fs.CanWatchAsync("/"));
+        Assert.IsTrue(await fs.CanWatchAsync("/mnt"));
+        await AssertThrowsAsync<UnauthorizedAccessException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/"));
+        await AssertThrowsAsync<UnauthorizedAccessException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/mnt"));
+        Assert.IsFalse(await fs.CanWatchAsync("/mnt/invalid"));
+        await AssertThrowsAsync<NotSupportedException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/mnt/invalid"));
     }
 
     [TestMethod]

@@ -77,16 +77,17 @@ public class TestPhysicalFileSystem : TestFileSystemBase
     }
 
     [TestMethod]
-    public void TestCannotWatchVirtualDirectoriesOnWindows()
+    public void TestVirtualDirectoryWatchCompatibilityOnWindows()
     {
         Skip.IfNot(IsWindows, "The virtual mount directories are specific to Windows");
 
         using var fs = new PhysicalFileSystem();
-        Assert.IsFalse(fs.CanWatch("/"));
-        Assert.IsFalse(fs.CanWatch("/mnt"));
+        Assert.IsTrue(fs.CanWatch("/"));
+        Assert.IsTrue(fs.CanWatch("/mnt"));
+        Assert.Throws<UnauthorizedAccessException>(() => fs.Watch("/"));
+        Assert.Throws<UnauthorizedAccessException>(() => fs.Watch("/mnt"));
         Assert.IsFalse(fs.CanWatch("/mnt/invalid"));
-        Assert.Throws<NotSupportedException>(() => fs.Watch("/"));
-        Assert.Throws<NotSupportedException>(() => fs.Watch("/mnt"));
+        Assert.Throws<NotSupportedException>(() => fs.Watch("/mnt/invalid"));
     }
 
     [TestMethod]
