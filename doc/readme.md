@@ -314,6 +314,8 @@ Unlike `System.IO.File/Directory`, `PhysicalFileSystem` provides **uniform paths
 >
 > It means also that the root `/` folder on Windows is emulated in `PhysicalFileSystem` so that it contains a single directory `/mnt` and all available drives are exposed under the `/mnt` folder (e.g `/mnt/c` note lowercase, for `C:\`)
 
+On Windows, `PhysicalFileSystem.Watch` supports accessible drive roots such as `/mnt/c`. For compatibility, `CanWatch` still returns `true` for the virtual directories `/` and `/mnt`, but `Watch` throws `UnauthorizedAccessException` because those paths have no physical directory to watch.
+
 You can use the method `IFileSystem.ConvertPathFromInternal` to convert a representation of an internal path (`C:\Windows\System32`) to a Zio path (`/mnt/c/Windows/System32`). The reverse method `IFileSystem.ConvertPathToInternal` can also be useful.
 
 These methods are also useful for composite filesystems (e.g `SubFileSystem` that remaps a sub-folder to a root folder)

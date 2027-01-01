@@ -185,6 +185,32 @@ public class TestAsyncFileSystem
     }
 
     [TestMethod]
+    public async Task TestWatchDriveRootOnWindowsAsync()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Drive roots are mapped under /mnt on Windows");
+
+        await using var fs = new PhysicalFileSystemAsync();
+        var drive = await fs.ConvertPathFromInternalAsync(Path.GetPathRoot(Directory.GetCurrentDirectory()));
+        Assert.IsTrue(await fs.CanWatchAsync(drive));
+        using var watcher = await fs.WatchAsync(drive);
+        Assert.AreEqual(drive, watcher.Path);
+    }
+
+    [TestMethod]
+    public async Task TestVirtualDirectoryWatchCompatibilityOnWindowsAsync()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The virtual mount directories are specific to Windows");
+
+        await using var fs = new PhysicalFileSystemAsync();
+        Assert.IsTrue(await fs.CanWatchAsync("/"));
+        Assert.IsTrue(await fs.CanWatchAsync("/mnt"));
+        await AssertThrowsAsync<UnauthorizedAccessException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/"));
+        await AssertThrowsAsync<UnauthorizedAccessException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/mnt"));
+        Assert.IsFalse(await fs.CanWatchAsync("/mnt/invalid"));
+        await AssertThrowsAsync<NotSupportedException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/mnt/invalid"));
+    }
+
+    [TestMethod]
     public async Task TestPhysicalFileSystemAsyncSmoke()
     {
         await using var physical = new PhysicalFileSystemAsync();
@@ -205,6 +231,21 @@ public class TestAsyncFileSystem
         {
             Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public async Task TestMemoryFileSystemAsyncMoveFileWithDirectorySource()
+    {
+        await using var fs = new MemoryFileSystemAsync();
+        await fs.CreateDirectoryAsync("/dir1/sub");
+
+        await Assert.ThrowsAsync<FileNotFoundException>(async () => await fs.MoveFileAsync("/dir1", "/dir2"));
+
+        var sameTask = Task.Run(async () => await Assert.ThrowsAsync<FileNotFoundException>(async () => await fs.MoveFileAsync("/dir1", "/dir1")));
+        Assert.IsTrue(sameTask.Wait(TimeSpan.FromSeconds(10)), "MoveFileAsync with the same directory as source and destination did not return");
+
+        Assert.IsTrue(await fs.DirectoryExistsAsync("/dir1/sub"));
+        Assert.IsFalse(await fs.DirectoryExistsAsync("/dir2"));
     }
 
     [TestMethod]
