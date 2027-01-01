@@ -65,6 +65,32 @@ public class TestPhysicalFileSystem : TestFileSystemBase
     }
 
     [TestMethod]
+    public void TestWatchDriveRootOnWindows()
+    {
+        Skip.IfNot(IsWindows, "Drive roots are mapped under /mnt on Windows");
+
+        using var fs = new PhysicalFileSystem();
+        var drive = fs.ConvertPathFromInternal(Path.GetPathRoot(SystemPath));
+        Assert.IsTrue(fs.CanWatch(drive));
+        using var watcher = fs.Watch(drive);
+        Assert.AreEqual(drive, watcher.Path);
+    }
+
+    [TestMethod]
+    public void TestVirtualDirectoryWatchCompatibilityOnWindows()
+    {
+        Skip.IfNot(IsWindows, "The virtual mount directories are specific to Windows");
+
+        using var fs = new PhysicalFileSystem();
+        Assert.IsTrue(fs.CanWatch("/"));
+        Assert.IsTrue(fs.CanWatch("/mnt"));
+        Assert.Throws<UnauthorizedAccessException>(() => fs.Watch("/"));
+        Assert.Throws<UnauthorizedAccessException>(() => fs.Watch("/mnt"));
+        Assert.IsFalse(fs.CanWatch("/mnt/invalid"));
+        Assert.Throws<NotSupportedException>(() => fs.Watch("/mnt/invalid"));
+    }
+
+    [TestMethod]
     public void TestWatcher()
     {
         var fs = GetCommonPhysicalFileSystem();

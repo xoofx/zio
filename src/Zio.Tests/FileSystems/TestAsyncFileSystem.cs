@@ -185,6 +185,32 @@ public class TestAsyncFileSystem
     }
 
     [TestMethod]
+    public async Task TestWatchDriveRootOnWindowsAsync()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Drive roots are mapped under /mnt on Windows");
+
+        await using var fs = new PhysicalFileSystemAsync();
+        var drive = await fs.ConvertPathFromInternalAsync(Path.GetPathRoot(Directory.GetCurrentDirectory()));
+        Assert.IsTrue(await fs.CanWatchAsync(drive));
+        using var watcher = await fs.WatchAsync(drive);
+        Assert.AreEqual(drive, watcher.Path);
+    }
+
+    [TestMethod]
+    public async Task TestVirtualDirectoryWatchCompatibilityOnWindowsAsync()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The virtual mount directories are specific to Windows");
+
+        await using var fs = new PhysicalFileSystemAsync();
+        Assert.IsTrue(await fs.CanWatchAsync("/"));
+        Assert.IsTrue(await fs.CanWatchAsync("/mnt"));
+        await AssertThrowsAsync<UnauthorizedAccessException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/"));
+        await AssertThrowsAsync<UnauthorizedAccessException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/mnt"));
+        Assert.IsFalse(await fs.CanWatchAsync("/mnt/invalid"));
+        await AssertThrowsAsync<NotSupportedException, IFileSystemWatcherAsync>(() => fs.WatchAsync("/mnt/invalid"));
+    }
+
+    [TestMethod]
     public async Task TestPhysicalFileSystemAsyncSmoke()
     {
         await using var physical = new PhysicalFileSystemAsync();

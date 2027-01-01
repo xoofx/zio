@@ -812,9 +812,15 @@ public class PhysicalFileSystem : FileSystem
     /// <inheritdoc />
     protected override bool CanWatchImpl(UPath path)
     {
-        if (IsWithinSpecialDirectory(path))
+        // Preserve the historical CanWatch result for the virtual directories, even though Watch denies access.
+        if (IsVirtualDirectoryOnWindows(path))
         {
-            return SpecialDirectoryExists(path);
+            return true;
+        }
+
+        if (IsWithinSpecialDirectory(path) && !SpecialDirectoryExists(path))
+        {
+            return false;
         }
 
         return Directory.Exists(ConvertPathToInternal(path));
@@ -823,13 +829,16 @@ public class PhysicalFileSystem : FileSystem
     /// <inheritdoc />
     protected override IFileSystemWatcher WatchImpl(UPath path)
     {
-        if (IsWithinSpecialDirectory(path))
+        if (IsVirtualDirectoryOnWindows(path))
         {
             throw new UnauthorizedAccessException($"The access to `{path}` is denied");
         }
 
         return new Watcher(this, path);
     }
+
+    private static bool IsVirtualDirectoryOnWindows(UPath path) =>
+        IsOnWindows && (path == UPath.Root || path == PathDrivePrefixOnWindows);
 
     private sealed class Watcher : IFileSystemWatcher
     {
